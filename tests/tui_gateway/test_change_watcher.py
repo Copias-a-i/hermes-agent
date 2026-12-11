@@ -445,3 +445,82 @@ def test_broken_probe_never_kills_the_pass(watcher_home, monkeypatch):
 
     # The broken cron probe is skipped; sessions still broadcasts.
     assert ("sessions.changed", {}) in events
+
+
+def _run_watcher_ticks(monkeypatch, steps):
+    """Drive the daemon loop deterministically without starting a background thread."""
+    from types import SimpleNamespace
+
+    started = []
+    remaining = iter(steps)
+
+    def tick(_interval):
+        try:
+            step = next(remaining)
+        except StopIteration:
+            raise SystemExit from None
+        step()
+
+    monkeypatch.setattr(server, "_skin_watcher_started", False)
+    monkeypatch.setattr(server, "_note_skin_broadcast", lambda: None)
+    monkeypatch.setattr(server.time, "sleep", tick)
+    monkeypatch.setattr(server.threading, "Thread", lambda target, **_kwargs: SimpleNamespace(
+        start=lambda: started.append(target)))
+    server._ensure_skin_watcher()
+    with pytest.raises(SystemExit):
+        started[0]()
+
+
+def test_disconnected_watcher_skips_ui_scans(monkeypatch):
+    scans = []
+    monkeypatch.setattr(server, "_live_transports", set())
+    monkeypatch.setattr(server, "_stdio_is_rpc_channel", False)
+    monkeypatch.setattr(server, "_broadcast_skin_if_changed", lambda: scans.append("skin"))
+    monkeypatch.setattr(server, "_broadcast_watched_changes", lambda: scans.append("signatures"))
+
+    _run_watcher_ticks(monkeypatch, [lambda: None, lambda: None])
+
+    assert scans == []
+
+
+@pytest.mark.parametrize("channel", ["websocket", "stdio"])
+def test_reconnecting_watcher_detects_cron_change_while_disconnected(
+    watcher_home, monkeypatch, channel
+):
+    home, events = watcher_home
+    monkeypatch.setattr(server, "_live_transports", set())
+    monkeypatch.setattr(server, "_stdio_is_rpc_channel", False)
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {
+        "cron.changed": server._CHANGE_WATCHES["cron.changed"]})
+    monkeypatch.setattr(server, "_broadcast_skin_if_changed", lambda: None)
+    scans, ticks = [], []
+    broadcast = server._broadcast_watched_changes
+
+    def watch():
+        scans.append(len(ticks))
+        broadcast(now=float(len(ticks) * 10))
+
+    def connect():
+        if channel == "websocket":
+            server._live_transports.add(peer)
+        else:
+            server._stdio_is_rpc_channel = True
+
+    def disconnect_and_edit():
+        server._live_transports.clear()
+        server._stdio_is_rpc_channel = False
+        (home / "cron" / "jobs.json").write_text("[]", encoding="utf-8")
+
+    def step(action):
+        def advance():
+            action()
+            ticks.append(1)
+        return advance
+
+    peer = object()
+    monkeypatch.setattr(server, "_broadcast_watched_changes", watch)
+    _run_watcher_ticks(monkeypatch, [step(action) for action in [
+        lambda: None, connect, disconnect_and_edit, lambda: None, connect]])
+
+    assert scans == [2, 5]
+    assert events == [("cron.changed", {})]

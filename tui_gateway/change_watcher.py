@@ -334,6 +334,15 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
 _skin_watcher_started = False
 
 
+def _change_watch_has_clients() -> bool:
+    """UI signatures have no consumer after the last peer leaves a WS-only gateway."""
+    # register() rebinds this function onto server.py, which owns these transport globals.
+    if _stdio_is_rpc_channel:  # ty: ignore[unresolved-reference]
+        return True
+    with _live_transports_lock:  # ty: ignore[unresolved-reference]
+        return bool(_live_transports)  # ty: ignore[unresolved-reference]
+
+
 def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
@@ -346,8 +355,10 @@ def _ensure_skin_watcher() -> None:
     def _loop() -> None:
         while True:
             time.sleep(0.5)
-            _broadcast_skin_if_changed()
-            _broadcast_watched_changes()
+            # Keep prior signatures: reconnects must notice changes made while nobody was listening.
+            if _change_watch_has_clients():
+                _broadcast_skin_if_changed()
+                _broadcast_watched_changes()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
 
 
