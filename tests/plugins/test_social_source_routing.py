@@ -42,16 +42,32 @@ def test_direct_bare_post_url_injects_versioned_archive_first_pointer():
     assert "skills_list" in context
     assert "social-media-source-archiving" not in context
     assert "archive original media/text" in context
+    assert "do not preload a skill" in context
     assert "Never guess, duplicate, or mutate a destination." in context
 
 
-def test_url_with_explicit_destination_keeps_destination_verification_contract():
+def test_pointer_exactly_distinguishes_archive_capability_and_destination_fallbacks():
+    context = _context("https://x.com/example/status/123")
+
+    assert context == (
+        f"[social-source-routing {routing._POLICY_VERSION} sha256:{routing._POLICY_SHA256}] "
+        "Public social source detected. Before action, use skills_list to discover enabled archive-first "
+        "and social-intake capabilities; do not preload a skill or call skills_view for a named capability "
+        "unless it appears in that inventory. If no archive-first capability is available, say archive-only "
+        "and route the user to an enabled social-intake capability; do not ask a destination question. If an "
+        "archive-first capability is available and no explicit destination is given, archive original media/text, "
+        "transcribe/extract, hash/version the source, then classify and ask one destination question. If an "
+        "explicit destination is given, honor it only after live verification. Never guess, duplicate, or mutate "
+        "a destination."
+    )
+
+
+def test_explicit_destination_keeps_destination_verification_contract():
     message = "Archive https://x.com/example/status/123 and add it to Finance OS."
     context = _context(message, [{"role": "user", "content": message}])
 
     assert context is not None
-    assert "Honor only an explicit destination after live verification" in context
-    assert "archive-only and ask one destination question" in context
+    assert "If an explicit destination is given, honor it only after live verification." in context
 
 
 def test_multiple_urls_inject_one_pointer_for_the_request():
@@ -66,6 +82,25 @@ def test_multiple_urls_inject_one_pointer_for_the_request():
         "https://www.youtube.com/watch?v=alpha",
         "https://www.threads.net/@author/post/CODE",
     )
+
+
+def test_multiple_social_urls_scan_history_once_per_hook_invocation(monkeypatch):
+    urls = tuple(f"https://x.com/example/status/{index}" for index in range(8))
+    message = " ".join(urls)
+    history = [{"role": "user", "content": urls[0]}]
+    original = routing._prior_user_urls
+    calls = 0
+
+    def spy(conversation_history, current_user_message=None):
+        nonlocal calls
+        calls += 1
+        return original(conversation_history, current_user_message)
+
+    monkeypatch.setattr(routing, "_prior_user_urls", spy)
+
+    assert _context(message, history) is not None
+    assert calls == 1
+    assert history == [{"role": "user", "content": urls[0]}]
 
 
 def test_private_unsupported_and_ordinary_messages_do_not_intercept():

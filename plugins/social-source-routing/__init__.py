@@ -19,11 +19,13 @@ _TRAILING_PUNCTUATION = ".,;:!?)]}>'\""
 # Keep this one small: it is an API-facing, per-request pointer, not a skill body.
 _POINTER_TEMPLATE = (
     "[social-source-routing {version} sha256:{digest}] Public social source detected. "
-    "Before action, use skills_list to find an available archive-first source capability; never call "
-    "skills_view for a named capability unless it appears in that inventory. If no matching capability is "
-    "available, archive-only and ask one destination question. Otherwise archive original media/text, "
-    "transcribe/extract, hash/version the source, then classify. Honor only an explicit destination after "
-    "live verification. Never guess, duplicate, or mutate a destination."
+    "Before action, use skills_list to discover enabled archive-first and social-intake capabilities; do not "
+    "preload a skill or call skills_view for a named capability unless it appears in that inventory. If no "
+    "archive-first capability is available, say archive-only and route the user to an enabled social-intake "
+    "capability; do not ask a destination question. If an archive-first capability is available and no explicit "
+    "destination is given, archive original media/text, transcribe/extract, hash/version the source, then "
+    "classify and ask one destination question. If an explicit destination is given, honor it only after live "
+    "verification. Never guess, duplicate, or mutate a destination."
 )
 _POLICY_SHA256 = sha256(_POINTER_TEMPLATE.encode("utf-8")).hexdigest()
 
@@ -110,7 +112,8 @@ def _prior_user_urls(conversation_history: Any, current_user_message: Any = None
 
 def _pointer_for(user_message: Any, conversation_history: Any) -> str | None:
     urls = supported_social_urls(user_message)
-    if not urls or all(url in _prior_user_urls(conversation_history, user_message) for url in urls):
+    prior_urls = _prior_user_urls(conversation_history, user_message)
+    if not urls or all(url in prior_urls for url in urls):
         return None
     return _POINTER_TEMPLATE.format(version=_POLICY_VERSION, digest=_POLICY_SHA256)
 
