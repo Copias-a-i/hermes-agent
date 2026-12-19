@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import shutil
+
+from hermes_cli.plugins import get_plugin_manager
 
 
 _PLUGIN = Path(__file__).parents[2] / "plugins" / "social-source-routing" / "__init__.py"
@@ -36,13 +39,15 @@ def test_direct_bare_post_url_injects_versioned_archive_first_pointer():
     assert context is not None
     assert "social-source-routing/v1" in context
     assert "sha256:" in context
-    assert "social-media-source-archiving" in context
+    assert "skills_list" in context
+    assert "social-media-source-archiving" not in context
     assert "archive original media/text" in context
     assert "Never guess, duplicate, or mutate a destination." in context
 
 
 def test_url_with_explicit_destination_keeps_destination_verification_contract():
-    context = _context("Archive https://x.com/example/status/123 and add it to Finance OS.")
+    message = "Archive https://x.com/example/status/123 and add it to Finance OS."
+    context = _context(message, [{"role": "user", "content": message}])
 
     assert context is not None
     assert "Honor only an explicit destination after live verification" in context
@@ -50,14 +55,13 @@ def test_url_with_explicit_destination_keeps_destination_verification_contract()
 
 
 def test_multiple_urls_inject_one_pointer_for_the_request():
-    context = _context(
-        "https://www.youtube.com/watch?v=alpha and https://www.threads.net/@author/post/CODE"
-    )
+    message = "https://www.youtube.com/watch?v=alpha and https://www.threads.net/@author/post/CODE"
+    context = _context(message, [{"role": "user", "content": message}])
 
     assert context is not None
     assert context.count("[social-source-routing") == 1
     assert routing.supported_social_urls(
-        "https://www.youtube.com/watch?v=alpha and https://www.threads.net/@author/post/CODE"
+        message
     ) == (
         "https://www.youtube.com/watch?v=alpha",
         "https://www.threads.net/@author/post/CODE",
@@ -78,6 +82,50 @@ def test_repeat_is_not_injected_on_turns_two_or_three():
 
     assert _context(url, history) is None
     assert _context("Please continue.", history) is None
+
+
+def test_current_user_row_is_not_treated_as_a_prior_turn():
+    url = "https://www.instagram.com/p/ABC123/"
+
+    assert _context(url, [{"role": "user", "content": url}]) is not None
+
+
+def test_second_identical_url_turn_is_suppressed_after_current_row_is_excluded():
+    url = "https://www.instagram.com/p/ABC123/"
+    history = [
+        {"role": "user", "content": url},
+        {"role": "assistant", "content": "Captured."},
+        {"role": "user", "content": url},
+    ]
+
+    assert _context(url, history) is None
+
+
+def test_real_discovery_hook_routes_first_turn_with_clean_skill_inventory(tmp_path, monkeypatch):
+    """The production hook receives history after the current user row is appended."""
+    home = tmp_path / "clean-profile"
+    plugin = home / "plugins" / "social-source-routing"
+    shutil.copytree(_PLUGIN.parent, plugin)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [social-source-routing]\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(home / "no-bundled-plugins"))
+    monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
+    monkeypatch.chdir(home)
+
+    url = "https://www.youtube.com/watch?v=first-turn"
+    manager = get_plugin_manager()
+    try:
+        manager.discover_and_load()
+        assert not list((home / "skills").rglob("SKILL.md"))
+        results = manager.invoke_hook(
+            "pre_llm_call", user_message=url,
+            conversation_history=[{"role": "user", "content": url}],
+        )
+        assert len(results) == 1
+        assert "skills_list" in results[0]["context"]
+        assert "social-media-source-archiving" not in results[0]["context"]
+    finally:
+        manager.unload()
 
 
 def test_x_threads_pinterest_and_youtube_public_url_families_are_supported():

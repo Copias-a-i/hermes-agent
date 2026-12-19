@@ -19,9 +19,11 @@ _TRAILING_PUNCTUATION = ".,;:!?)]}>'\""
 # Keep this one small: it is an API-facing, per-request pointer, not a skill body.
 _POINTER_TEMPLATE = (
     "[social-source-routing {version} sha256:{digest}] Public social source detected. "
-    "Load social-media-source-archiving before action: archive original media/text, transcribe/extract, "
-    "hash/version the source, then classify. Honor only an explicit destination after live verification; "
-    "otherwise archive-only and ask one destination question. Never guess, duplicate, or mutate a destination."
+    "Before action, use skills_list to find an available archive-first source capability; never call "
+    "skills_view for a named capability unless it appears in that inventory. If no matching capability is "
+    "available, archive-only and ask one destination question. Otherwise archive original media/text, "
+    "transcribe/extract, hash/version the source, then classify. Honor only an explicit destination after "
+    "live verification. Never guess, duplicate, or mutate a destination."
 )
 _POLICY_SHA256 = sha256(_POINTER_TEMPLATE.encode("utf-8")).hexdigest()
 
@@ -70,12 +72,24 @@ def supported_social_urls(message: Any) -> tuple[str, ...]:
     return tuple(found)
 
 
-def _prior_user_urls(conversation_history: Any) -> set[str]:
+def _prior_user_urls(conversation_history: Any, current_user_message: Any = None) -> set[str]:
     """Avoid repeating the pointer for a source already routed in this conversation."""
     prior: set[str] = set()
     if not isinstance(conversation_history, list):
         return prior
-    for row in conversation_history:
+    # The normal turn path appends the incoming user row before it invokes this
+    # hook. Exclude exactly that newest matching row, rather than all matching
+    # content: an earlier identical turn remains a real repeat and suppresses
+    # another pointer.
+    latest = conversation_history[-1] if conversation_history else None
+    current_row_index = len(conversation_history) - 1 if (
+        isinstance(latest, dict)
+        and latest.get("role") == "user"
+        and latest.get("content") == current_user_message
+    ) else None
+    for index, row in enumerate(conversation_history):
+        if index == current_row_index:
+            continue
         if isinstance(row, dict) and row.get("role") == "user":
             prior.update(supported_social_urls(row.get("content")))
     return prior
@@ -83,7 +97,7 @@ def _prior_user_urls(conversation_history: Any) -> set[str]:
 
 def _pointer_for(user_message: Any, conversation_history: Any) -> str | None:
     urls = supported_social_urls(user_message)
-    if not urls or all(url in _prior_user_urls(conversation_history) for url in urls):
+    if not urls or all(url in _prior_user_urls(conversation_history, user_message) for url in urls):
         return None
     return _POINTER_TEMPLATE.format(version=_POLICY_VERSION, digest=_POLICY_SHA256)
 
