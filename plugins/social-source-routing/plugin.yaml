@@ -1,0 +1,5 @@
+name: social-source-routing
+version: "1.0.0"
+description: "Inject a tiny archive-first routing pointer only for new public Instagram, Threads, X, Pinterest, and YouTube post URLs."
+provides_hooks:
+  - pre_llm_call
