@@ -16,7 +16,7 @@ routing = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(routing)
 
 
-def _context(message: str, history: list[dict] | None = None):
+def _context(message: object, history: list[dict] | None = None):
     result = routing._on_pre_llm_call(user_message=message, conversation_history=history or [])
     return None if result is None else result["context"]
 
@@ -90,6 +90,29 @@ def test_current_user_row_is_not_treated_as_a_prior_turn():
     assert _context(url, [{"role": "user", "content": url}]) is not None
 
 
+def test_multimodal_text_part_routes_on_the_first_turn():
+    message = [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+        {"type": "text", "text": "Archive https://www.instagram.com/p/ABC123/"},
+    ]
+
+    assert _context(message, [{"role": "user", "content": message}]) is not None
+    assert routing.supported_social_urls(message) == ("https://www.instagram.com/p/ABC123/",)
+
+
+def test_unsupported_or_nested_content_does_not_supply_urls():
+    content = [
+        {"type": "image_url", "text": "https://x.com/example/status/1"},
+        {"text": "https://x.com/example/status/2"},
+        {"type": "text", "text": ["https://x.com/example/status/3"]},
+        {"type": "text", "text": {"nested": "https://x.com/example/status/4"}},
+        [{"type": "text", "text": "https://x.com/example/status/5"}],
+    ]
+
+    assert routing.supported_social_urls(content) == ()
+    assert _context(content) is None
+
+
 def test_second_identical_url_turn_is_suppressed_after_current_row_is_excluded():
     url = "https://www.instagram.com/p/ABC123/"
     history = [
@@ -137,3 +160,31 @@ def test_x_threads_pinterest_and_youtube_public_url_families_are_supported():
     )
 
     assert routing.supported_social_urls(" ".join(urls)) == urls
+
+
+def test_multimodal_duplicate_is_suppressed_but_new_url_is_routed():
+    first = [{"type": "text", "text": "https://www.instagram.com/p/ABC123/"}]
+    second = [
+        {"type": "text", "text": "https://www.instagram.com/p/ABC123/"},
+        {"type": "text", "text": "https://x.com/example/status/2"},
+    ]
+    history = [
+        {"role": "user", "content": first},
+        {"role": "assistant", "content": "Captured."},
+        {"role": "user", "content": second},
+    ]
+
+    assert _context(second, history) is not None
+    assert _context(first, history) is None
+
+
+def test_invalid_port_url_is_ignored_without_raising():
+    assert routing.supported_social_urls("https://example.com:abc/path") == ()
+    assert _context("https://example.com:abc/path") is None
+
+
+def test_invalid_port_does_not_hide_later_supported_url():
+    message = "https://example.com:abc/path https://x.com/example/status/123"
+
+    assert routing.supported_social_urls(message) == ("https://x.com/example/status/123",)
+    assert _context(message) is not None

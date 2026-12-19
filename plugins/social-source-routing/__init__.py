@@ -36,11 +36,12 @@ def _is_supported_public_social_url(raw: str) -> bool:
     """Accept only public post/video/pin URLs, not profiles, private hosts, or lookalikes."""
     try:
         parsed = urlsplit(_clean_url(raw))
+        port = parsed.port
+        host = (parsed.hostname or "").lower().rstrip(".")
     except ValueError:
         return False
-    if parsed.scheme.lower() != "https" or parsed.username or parsed.password or parsed.port:
+    if parsed.scheme.lower() != "https" or parsed.username or parsed.password or port:
         return False
-    host = (parsed.hostname or "").lower().rstrip(".")
     path = parsed.path.strip("/").lower()
     if not host or not path:
         return False
@@ -58,17 +59,29 @@ def _is_supported_public_social_url(raw: str) -> bool:
     return False
 
 
+def _visible_text_parts(message: Any) -> tuple[str, ...]:
+    """Return supported visible text from a plain or multimodal user message."""
+    if isinstance(message, str):
+        return (message,)
+    if not isinstance(message, list):
+        return ()
+    return tuple(
+        part["text"]
+        for part in message
+        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+    )
+
+
 def supported_social_urls(message: Any) -> tuple[str, ...]:
     """Return unique canonical lexical URLs in first-seen order without network access."""
-    if not isinstance(message, str):
-        return ()
     found: list[str] = []
     seen: set[str] = set()
-    for match in _URL_RE.findall(message):
-        url = _clean_url(match)
-        if _is_supported_public_social_url(url) and url not in seen:
-            seen.add(url)
-            found.append(url)
+    for text in _visible_text_parts(message):
+        for match in _URL_RE.findall(text):
+            url = _clean_url(match)
+            if _is_supported_public_social_url(url) and url not in seen:
+                seen.add(url)
+                found.append(url)
     return tuple(found)
 
 
